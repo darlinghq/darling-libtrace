@@ -44,3 +44,6 @@ add_test(NAME libtrace_host_compose COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests
 
 # Host-only os_log_create test: runs os_log_create.c against stub headers.
 add_test(NAME libtrace_host_os_log_create COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/host/run-create.sh)
+
+# Host-only DARLING_OS_LOG_STDERR test: runs os_log.c against stub headers, no Darling build needed.
+add_test(NAME libtrace_host_os_log_stderr COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/host/run-stderr.sh)
