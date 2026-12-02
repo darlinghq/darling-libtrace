@@ -44,7 +44,7 @@ int asl_log(asl_object_t client, aslmsg msg, int level, const char *format, ...)
 }
 
 const char *getprogname(void) { return "ostest"; }
-int pthread_threadid_np(pthread_t thread, uint64_t *id) { *id = (uint64_t)(uintptr_t)pthread_self() & 0xffff; return 0; }
+uint64_t __thread_selfid(void) { return (uint64_t)(uintptr_t)pthread_self() & 0xffff; }
 
 static uint8_t buf[32];
 static uint32_t size;

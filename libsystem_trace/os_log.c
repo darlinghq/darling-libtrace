@@ -28,7 +28,6 @@
 #include "os_log_s.h"
 #include "libtrace_assert.h"
 #include <asl.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -101,6 +100,9 @@ static bool os_log_stderr_enabled(void) {
 	return current == 2;
 }
 
+// libsystem_kernel; the id pthread_threadid_np reports (libsystem_trace is below libpthread)
+extern uint64_t __thread_selfid(void);
+
 static void os_log_echo_to_stderr(os_log_t log, const char *text) {
 	struct timeval now;
 	gettimeofday(&now, NULL);
@@ -110,8 +112,7 @@ static void os_log_echo_to_stderr(os_log_t log, const char *text) {
 	char date[32], zone[8];
 	strftime(date, sizeof(date), "%Y-%m-%d %H:%M:%S", &local);
 	strftime(zone, sizeof(zone), "%z", &local);
-	uint64_t thread = 0;
-	pthread_threadid_np(pthread_self(), &thread);
+	uint64_t thread = __thread_selfid();
 	char category[256] = "";
 	if (log->magic != OS_LOG_DEFAULT_MAGIC)
 		snprintf(category, sizeof(category), "[%s] ", log->category);
