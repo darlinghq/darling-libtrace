@@ -28,6 +28,12 @@
 #include "os_log_s.h"
 #include "libtrace_assert.h"
 #include <asl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
 #include <os/log.h>
 #import <os/object_private.h>
 
@@ -76,6 +82,45 @@ char *os_log_decode_buffer(const char *formatString, uint8_t *buffer, uint32_t b
 __XNU_PRIVATE_EXTERN
 const char *os_log_buffer_to_hex_string(const uint8_t *buffer, uint32_t buffer_size);
 
+// QUIRK: with OS_ACTIVITY_DT_MODE present in the environment (any value, even an empty one), macOS prints every
+// os_log message that is not a debug message to the process's stderr, as
+// "YYYY-MM-DD HH:MM:SS.uuuuuu+ZZZZ program[pid:thread] [category] text" (no brackets for OS_LOG_DEFAULT). This is not in
+// Apple's reference documentation. Evidence: black-box observation on macOS 26.7.3 (tier 2), and the variable is the
+// one Xcode sets to show os_log output in its debug console (widely reported on public forums). Darling's logging
+// daemon is disabled, so without this nothing shows os_log output. The text is printed as the app logged it, unredacted,
+// like macOS in this mode. Test: tests/host/os-log-stderr.c.
+static bool os_log_stderr_enabled(void) {
+	// 0 = not read yet, 1 = off, 2 = on. Racing first calls read the same environment, so a repeated store is harmless.
+	static int state;
+	int current = __atomic_load_n(&state, __ATOMIC_RELAXED);
+	if (current == 0) {
+		current = (getenv("OS_ACTIVITY_DT_MODE") != NULL) ? 2 : 1;
+		__atomic_store_n(&state, current, __ATOMIC_RELAXED);
+	}
+	return current == 2;
+}
+
+// libsystem_kernel; the id pthread_threadid_np reports (libsystem_trace is below libpthread)
+extern uint64_t __thread_selfid(void);
+
+static void os_log_echo_to_stderr(os_log_t log, const char *text) {
+	struct timeval now;
+	gettimeofday(&now, NULL);
+	struct tm local;
+	time_t seconds = now.tv_sec;
+	localtime_r(&seconds, &local);
+	char date[32], zone[8];
+	strftime(date, sizeof(date), "%Y-%m-%d %H:%M:%S", &local);
+	strftime(zone, sizeof(zone), "%z", &local);
+	uint64_t thread = __thread_selfid();
+	char category[256] = "";
+	if (log->magic != OS_LOG_DEFAULT_MAGIC)
+		snprintf(category, sizeof(category), "[%s] ", log->category);
+	// one call, so that lines of racing threads do not interleave
+	fprintf(stderr, "%s.%06d%s %s[%d:%llu] %s%s\n", date, (int)now.tv_usec, zone, getprogname(), (int)getpid(),
+			(unsigned long long)thread, category, text);
+}
+
 void
 _os_log_impl(void *dso, os_log_t log, os_log_type_t type, const char *format, uint8_t *buf, uint32_t size) {
 	libtrace_precondition(log != NULL, "os_log_t cannot be NULL");
@@ -121,6 +166,8 @@ _os_log_impl(void *dso, os_log_t log, os_log_type_t type, const char *format, ui
 	}
 
 	char *decodedBuffer = os_log_decode_buffer(format, buf, size);
+	if (type != OS_LOG_TYPE_DEBUG && os_log_stderr_enabled())
+		os_log_echo_to_stderr(log, decodedBuffer ? decodedBuffer : "(undecodable)");
 	asl_log(get_client(), message, level, "%s", decodedBuffer);
 	asl_release(message);
 	free(decodedBuffer);
