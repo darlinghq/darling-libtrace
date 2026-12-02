@@ -17,8 +17,8 @@ clang -w -fsigned-char -x objective-c $objc_runtime -DOS_LOG_PRIVACY=0 -I "$here
 clang -w "-D__FBSDID(x)=" -I "$here/inc" -include "$here/inc/os/base.h" -include stdlib.h -include string.h -include ctype.h \
 	-c "$root/libsbuf/libsbuf.c" -o "$tmp/sbuf.o"
 clang -w -c "$here/stubs.c" -o "$tmp/stubs.o"
-clang -w -fblocks -include stdlib.h -include string.h -I "$here/inc-stderr" -I "$here/inc" -I "$root/libsystem_trace" -c "$root/libsystem_trace/os_log.c" -o "$tmp/os_log.o"
-clang -w -fblocks -I "$here/inc-stderr" -I "$root/libsystem_trace" -c "$here/os-log-stderr.c" -o "$tmp/test.o"
+clang -w -fblocks -include stdlib.h -include string.h -include "$here/inc-stderr/darwin-stubs.h" -I "$here/inc-stderr" -I "$here/inc" -I "$root/libsystem_trace" -c "$root/libsystem_trace/os_log.c" -o "$tmp/os_log.o"
+clang -w -fblocks -include "$here/inc-stderr/darwin-stubs.h" -I "$here/inc-stderr" -I "$root/libsystem_trace" -c "$here/os-log-stderr.c" -o "$tmp/test.o"
 clang "$tmp/os_log.o" "$tmp/unpack.o" "$tmp/sbuf.o" "$tmp/stubs.o" "$tmp/test.o" -o "$tmp/test" -lpthread
 ulimit -c 0
 "$tmp/test"
