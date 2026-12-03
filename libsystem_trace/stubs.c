@@ -90,19 +90,11 @@ _os_signpost_emit_unreliably_with_name_impl(void) {
 	_libtrace_assert_fail("_os_signpost_emit_unreliably_with_name_impl: Function unimplemented");
 }
 
+// Signposts are not recorded in Darling (os_signpost_enabled returns false), so emitting is a no-op.
+// QUIRK: prototype is inferred (evidence tier: inference); void leaves caller-supplied arguments untouched.
+OS_EXPORT
 void
 _os_signpost_emit_with_name_impl(void) {
-	_libtrace_assert_fail("_os_signpost_emit_with_name_impl: Function unimplemented");
-}
-
-void
-_os_signpost_pack_fill(void) {
-	_libtrace_assert_fail("_os_signpost_pack_fill: Function unimplemented");
-}
-
-void
-_os_signpost_pack_send(void) {
-	_libtrace_assert_fail("_os_signpost_pack_send: Function unimplemented");
 }
 
 void
