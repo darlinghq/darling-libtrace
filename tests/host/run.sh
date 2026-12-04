@@ -25,6 +25,17 @@ clang "$tmp/unpack.o" "$tmp/sbuf.o" "$tmp/stubs.o" "$tmp/test.o" -o "$tmp/test"
 ulimit -c 0
 "$tmp/test"
 
+# Host-only ASan/UBSan decode safety test (simulates Darling's non-aborting libtrace_assert) for both privacy modes.
+for privacy in 0 1; do
+	clang -w -g -fsanitize=address,undefined -fsigned-char -x objective-c $objc_runtime -DOS_LOG_PRIVACY=$privacy -I "$here/inc" -I "$root/libsystem_trace" -I "$root/libsbuf" \
+		-include "$tmp/os_log_s.h" -c "$tmp/unpack_buffer.m" -o "$tmp/unpack-asan-$privacy.o"
+	clang -w -g -fsanitize=address,undefined "-D__FBSDID(x)=" -I "$here/inc" -include "$here/inc/os/base.h" -include stdlib.h -include string.h -include ctype.h \
+		-c "$root/libsbuf/libsbuf.c" -o "$tmp/sbuf-asan-$privacy.o"
+	clang -w -g -fsanitize=address,undefined -c "$here/decode-buffer-safety.c" -o "$tmp/safety-$privacy.o"
+	clang -fsanitize=address,undefined "$tmp/unpack-asan-$privacy.o" "$tmp/sbuf-asan-$privacy.o" "$tmp/safety-$privacy.o" -o "$tmp/safety-$privacy"
+	"$tmp/safety-$privacy"
+done
+
 # _os_log_pack_size/_os_log_pack_fill against the real os/log_private.h (tests/host/inc/os/log.h stubs the rest).
 # The stub inc dir comes first so its os/log.h wins; log_private.h is found in the real include dir.
 clang -w -g -fsanitize=address -I "$here/inc" -I "$root/include" -c "$root/libsystem_trace/os_log_pack.c" -o "$tmp/pack.o"
