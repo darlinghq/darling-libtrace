@@ -77,30 +77,92 @@ OS_ENUM(os_log_buffer_item_type, uint8_t,
 	os_log_buffer_item_type_errno,
 );
 
-static bool readScalar(void* buffer, uint8_t length, uint64_t* outScalar) {
+static bool readScalar(const void* buffer, uint8_t length, uint64_t* outScalar) {
 	if (length == 1) {
-		*outScalar = *(uint8_t*)buffer;
+		uint8_t v = 0;
+		memcpy(&v, buffer, sizeof(v));
+		*outScalar = v;
 	} else if (length == 2) {
-		*outScalar = *(uint16_t*)buffer;
+		uint16_t v = 0;
+		memcpy(&v, buffer, sizeof(v));
+		*outScalar = v;
 	} else if (length == 4) {
-		*outScalar = *(uint32_t*)buffer;
+		uint32_t v = 0;
+		memcpy(&v, buffer, sizeof(v));
+		*outScalar = v;
 	} else if (length == 8) {
-		*outScalar = *(uint64_t*)buffer;
+		uint64_t v = 0;
+		memcpy(&v, buffer, sizeof(v));
+		*outScalar = v;
 	} else {
 		return false;
 	}
 	return true;
-};
+}
+
+static bool readBufferItemHeader(
+	const uint8_t *buffer,
+	uint32_t bufferSize,
+	uint32_t *bufferIndex,
+	os_log_buffer_item_type_t *outType,
+	privacy_setting_t *outPrivacy,
+	uint8_t *outSize
+) {
+	if (bufferSize - *bufferIndex < 2) {
+		return false;
+	}
+
+	uint8_t header = buffer[*bufferIndex];
+	uint8_t size = buffer[*bufferIndex + 1];
+	*bufferIndex += 2;
+
+	if (bufferSize - *bufferIndex < size) {
+		return false;
+	}
+
+	*outType = (os_log_buffer_item_type_t)(header >> 4);
+	*outPrivacy = (privacy_setting_t)(header & 0x0f);
+	*outSize = size;
+	return true;
+}
+
+static bool consumeCountItems(
+	const uint8_t *buffer,
+	uint32_t bufferSize,
+	uint32_t *bufferIndex,
+	os_log_buffer_item_type_t *itemType,
+	privacy_setting_t *privacy,
+	uint8_t *itemSize,
+	uint64_t *outMaxLength
+) {
+	while (*itemType == os_log_buffer_item_type_count) {
+		libtrace_assert(readScalar(&buffer[*bufferIndex], *itemSize, outMaxLength), "failed to read maximum string length from buffer");
+		*bufferIndex += *itemSize;
+		if (!readBufferItemHeader(buffer, bufferSize, bufferIndex, itemType, privacy, itemSize)) {
+			return false;
+		}
+	}
+	return true;
+}
 
 __XNU_PRIVATE_EXTERN
 char *os_log_decode_buffer(const char *formatString, uint8_t *buffer, uint32_t bufferSize) {
-	uint32_t bufferIndex = 0;
-	// uint8_t summaryByte = buffer[bufferIndex]; // not actually used, hence commented out
-	bufferIndex++;
+	if (formatString == NULL) {
+		return strdup("");
+	}
 
+	uint32_t bufferIndex = 0;
 	uint8_t argsSeen = 0;
-	uint8_t argCount = buffer[bufferIndex];
-	bufferIndex++;
+	uint8_t argCount = 0;
+
+	if (buffer == NULL || bufferSize < 2) {
+		bufferSize = 0;
+	} else {
+		// uint8_t summaryByte = buffer[bufferIndex]; // not actually used, hence commented out
+		bufferIndex++;
+		argCount = buffer[bufferIndex];
+		bufferIndex++;
+	}
 
 	struct sbuf *sbuf = sbuf_new_auto();
 	size_t formatIndex = 0;
@@ -115,22 +177,29 @@ char *os_log_decode_buffer(const char *formatString, uint8_t *buffer, uint32_t b
 		libtrace_assert(formatString[formatIndex] == '%', "next char not % (this shouldn't happen)");
 		formatIndex++;
 
-		os_log_buffer_item_type_t itemType = buffer[bufferIndex] >> 4;
-		privacy_setting_t privacy = buffer[bufferIndex] & 0x0f;
-		++bufferIndex;
-
-		uint8_t itemSize = buffer[bufferIndex];
-		++bufferIndex;
-
-		libtrace_assert(argsSeen < argCount, "Too many format specifiers in os_log string (expected %d)", argCount);
+		if (formatString[formatIndex] == '%') {
+			sbuf_putc(sbuf, '%');
+			formatIndex++;
+			continue;
+		}
+		if (formatString[formatIndex] == '\0') {
+			sbuf_putc(sbuf, '%');
+			break;
+		}
 
 		if (formatString[formatIndex] == '{') {
 			// just skip it; the buffer will tell us if it's public or private or unspecified
 			const char* close = strchr(formatString + formatIndex, '}');
 			libtrace_assert(close != NULL, "unterminated {} privacy annotation in os_log format");
+			if (close == NULL) {
+				break;
+			}
 			formatIndex = (size_t)(close - formatString) + 1;
 		}
 
+		bool seenDot = false;
+		bool hasWidthStar = false;
+		bool hasPrecStar = false;
 		// skip these, for now
 		// TODO: implement these
 		while (
@@ -141,8 +210,17 @@ char *os_log_decode_buffer(const char *formatString, uint8_t *buffer, uint32_t b
 			formatString[formatIndex] == '0'    ||
 			formatString[formatIndex] == '.'    ||
 			formatString[formatIndex] == '*'    ||
-			isnumber(formatString[formatIndex])
+			isdigit((unsigned char)formatString[formatIndex])
 		) {
+			if (formatString[formatIndex] == '.') {
+				seenDot = true;
+			} else if (formatString[formatIndex] == '*') {
+				if (seenDot) {
+					hasPrecStar = true;
+				} else {
+					hasWidthStar = true;
+				}
+			}
 			formatIndex++;
 		}
 
@@ -169,22 +247,48 @@ char *os_log_decode_buffer(const char *formatString, uint8_t *buffer, uint32_t b
 			++formatIndex;
 		}
 
+		if (formatString[formatIndex] == '\0') {
+			break;
+		}
+
+		os_log_buffer_item_type_t itemType = 0;
+		privacy_setting_t privacy = privacy_setting_unset;
+		uint8_t itemSize = 0;
+		if (!readBufferItemHeader(buffer, bufferSize, &bufferIndex, &itemType, &privacy, &itemSize)) {
+			break;
+		}
+
+		libtrace_assert(argsSeen < argCount, "Too many format specifiers in os_log string (expected %d)", argCount);
+
+		if (hasWidthStar && (itemType == os_log_buffer_item_type_scalar || itemType == os_log_buffer_item_type_count)) {
+			bufferIndex += itemSize;
+			if (!readBufferItemHeader(buffer, bufferSize, &bufferIndex, &itemType, &privacy, &itemSize)) {
+				break;
+			}
+		}
+
+		uint64_t maxLength = SIZE_MAX;
+		if (hasPrecStar && formatString[formatIndex] != 'P') {
+			if (itemType == os_log_buffer_item_type_count || itemType == os_log_buffer_item_type_scalar) {
+				if (formatString[formatIndex] == 's' || formatString[formatIndex] == 'S') {
+					libtrace_assert(readScalar(&buffer[bufferIndex], itemSize, &maxLength), "failed to read maximum string length from buffer");
+				}
+				bufferIndex += itemSize;
+				if (!readBufferItemHeader(buffer, bufferSize, &bufferIndex, &itemType, &privacy, &itemSize)) {
+					break;
+				}
+			}
+		}
+
 		char* formattedArgument = NULL;
 		bool formattedArgumentNeedsFree = true;
 		size_t formattedArgumentLength = SIZE_MAX;
 
 		if (formatString[formatIndex] == 's') {
-			uint64_t maxLength = SIZE_MAX;
 			uint64_t pointer = 0;
 
-			if (itemType == os_log_buffer_item_type_count) {
-				libtrace_assert(readScalar(&buffer[bufferIndex], itemSize, &maxLength), "failed to read maximum string length from buffer");
-				bufferIndex += itemSize;
-				itemType = buffer[bufferIndex] >> 4;
-				privacy = buffer[bufferIndex] & 0x0f;
-				++bufferIndex;
-				itemSize = buffer[bufferIndex];
-				++bufferIndex;
+			if (!consumeCountItems(buffer, bufferSize, &bufferIndex, &itemType, &privacy, &itemSize, &maxLength)) {
+				break;
 			}
 
 			libtrace_assert(itemType == os_log_buffer_item_type_string, "expected buffer item to be a string");
@@ -193,28 +297,21 @@ char *os_log_decode_buffer(const char *formatString, uint8_t *buffer, uint32_t b
 			libtrace_assert(readScalar(&buffer[bufferIndex], itemSize, &pointer), "failed to read string pointer from buffer");
 			bufferIndex += itemSize;
 
-			formattedArgument = (char*)pointer;
+			formattedArgument = (char*)(uintptr_t)pointer;
 			formattedArgumentNeedsFree = false;
-			formattedArgumentLength = (size_t)maxLength;
+			formattedArgumentLength = maxLength > SIZE_MAX ? SIZE_MAX : (size_t)maxLength;
 
 			if (privacy == privacy_setting_unset) privacy = privacy_setting_private;
 		} else if (formatString[formatIndex] == 'S') {
-			uint64_t maxLength = UINT64_MAX;
 			uint64_t pointer = 0;
 			const wchar_t* wideArgument = NULL;
 			mbstate_t state = {0};
 
-			if (itemType == os_log_buffer_item_type_count) {
-				libtrace_assert(readScalar(&buffer[bufferIndex], itemSize, &maxLength), "failed to read maximum string length from buffer");
-				bufferIndex += itemSize;
-				itemType = buffer[bufferIndex] >> 4;
-				privacy = buffer[bufferIndex] & 0x0f;
-				++bufferIndex;
-				itemSize = buffer[bufferIndex];
-				++bufferIndex;
+			if (!consumeCountItems(buffer, bufferSize, &bufferIndex, &itemType, &privacy, &itemSize, &maxLength)) {
+				break;
 			}
 
-			libtrace_assert(itemType == os_log_buffer_item_type_string, "expected buffer item to be a string");
+			libtrace_assert(itemType == os_log_buffer_item_type_wide_string || itemType == os_log_buffer_item_type_string, "expected buffer item to be a string");
 			libtrace_assert(itemSize == sizeof(const wchar_t*), "expected pointer size to match platform pointer length");
 
 			libtrace_assert(readScalar(&buffer[bufferIndex], itemSize, &pointer), "failed to read string pointer from buffer");
@@ -226,16 +323,24 @@ char *os_log_decode_buffer(const char *formatString, uint8_t *buffer, uint32_t b
 
 			/* A NULL wide string prints "(null)" through the guard after this chain, like %s. */
 			if (pointer == 0) {
-				formattedArgumentLength = (size_t)maxLength;
+				formattedArgumentNeedsFree = false;
+				formattedArgumentLength = maxLength > SIZE_MAX ? SIZE_MAX : (size_t)maxLength;
 			} else {
-				wideArgument = (const wchar_t*)pointer;
-				formattedArgumentLength = wcsnrtombs(NULL, &wideArgument, maxLength, 0, &state);
+				bool hasMaxWchars = (maxLength <= (uint64_t)PTRDIFF_MAX);
+				size_t maxWchars = hasMaxWchars ? (size_t)maxLength : 0;
+				wideArgument = (const wchar_t*)(uintptr_t)pointer;
+				formattedArgumentLength = hasMaxWchars
+					? wcsnrtombs(NULL, &wideArgument, maxWchars, 0, &state)
+					: wcsrtombs(NULL, &wideArgument, 0, &state);
 				libtrace_assert(formattedArgumentLength != (size_t)-1, "wide character string argument cannot be converted to multi-byte string");
 				formattedArgument = calloc(formattedArgumentLength + 1, sizeof(char));
 
 				memset(&state, 0, sizeof(state));
-				wideArgument = (const wchar_t*)pointer;
-				libtrace_assert(wcsnrtombs(formattedArgument, &wideArgument, maxLength, formattedArgumentLength, &state) == formattedArgumentLength, "wide character string argument cannot be converted to multi-byte string");
+				wideArgument = (const wchar_t*)(uintptr_t)pointer;
+				size_t converted = hasMaxWchars
+					? wcsnrtombs(formattedArgument, &wideArgument, maxWchars, formattedArgumentLength, &state)
+					: wcsrtombs(formattedArgument, &wideArgument, formattedArgumentLength + 1, &state);
+				libtrace_assert(converted == formattedArgumentLength, "wide character string argument cannot be converted to multi-byte string");
 			}
 
 			if (privacy == privacy_setting_unset) privacy = privacy_setting_private;
@@ -246,11 +351,9 @@ char *os_log_decode_buffer(const char *formatString, uint8_t *buffer, uint32_t b
 			libtrace_assert(itemType == os_log_buffer_item_type_count, "expected buffer item to be a count");
 			libtrace_assert(readScalar(&buffer[bufferIndex], itemSize, &length), "failed to read maximum data length from buffer");
 			bufferIndex += itemSize;
-			itemType = buffer[bufferIndex] >> 4;
-			privacy = buffer[bufferIndex] & 0x0f;
-			++bufferIndex;
-			itemSize = buffer[bufferIndex];
-			++bufferIndex;
+			if (!readBufferItemHeader(buffer, bufferSize, &bufferIndex, &itemType, &privacy, &itemSize)) {
+				break;
+			}
 
 			libtrace_assert(itemType == os_log_buffer_item_type_pointer, "expected buffer item to be a pointer");
 			libtrace_assert(itemSize == sizeof(const void*), "expected pointer size to match platform pointer length");
@@ -264,7 +367,7 @@ char *os_log_decode_buffer(const char *formatString, uint8_t *buffer, uint32_t b
 				sbuf_putc(dataHex, '<');
 
 				for (uint64_t i = 0; i < length; i++) {
-					sbuf_printf(dataHex, "%02x", ((const uint8_t*)pointer)[i]);
+					sbuf_printf(dataHex, "%02x", ((const uint8_t*)(uintptr_t)pointer)[i]);
 				}
 
 				sbuf_putc(dataHex, '>');
