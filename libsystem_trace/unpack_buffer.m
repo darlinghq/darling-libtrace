@@ -145,6 +145,43 @@ static bool consumeCountItems(
 	return true;
 }
 
+static bool readExpectedScalar(
+	const uint8_t *buffer,
+	uint32_t *bufferIndex,
+	os_log_buffer_item_type_t itemType,
+	uint8_t itemSize,
+	uint8_t requiredSize,
+	bool allowCharPromotion,
+	uint64_t *outValue,
+	char **formattedArgument,
+	bool *formattedArgumentNeedsFree
+) {
+	bool sizeOk = true;
+	if (allowCharPromotion) {
+		sizeOk = (itemSize == 1 || itemSize == sizeof(int));
+	} else if (requiredSize != 0) {
+		sizeOk = (itemSize == requiredSize);
+	}
+
+	if (itemType == os_log_buffer_item_type_scalar && sizeOk && readScalar(&buffer[*bufferIndex], itemSize, outValue)) {
+		*bufferIndex += itemSize;
+		return true;
+	}
+
+	libtrace_assert(itemType == os_log_buffer_item_type_scalar, "expected buffer item to be a scalar");
+	if (allowCharPromotion) {
+		libtrace_assert(sizeOk, "expected item size to be 1 or sizeof(int)");
+	} else if (requiredSize != 0) {
+		libtrace_assert(sizeOk, "unexpected scalar item size %u", itemSize);
+	} else {
+		libtrace_assert(itemSize == 1 || itemSize == 2 || itemSize == 4 || itemSize == 8, "failed to read scalar from buffer");
+	}
+	*bufferIndex += itemSize;
+	*formattedArgument = "<invalid>";
+	*formattedArgumentNeedsFree = false;
+	return false;
+}
+
 __XNU_PRIVATE_EXTERN
 char *os_log_decode_buffer(const char *formatString, uint8_t *buffer, uint32_t bufferSize) {
 	if (formatString == NULL) {
@@ -291,15 +328,18 @@ char *os_log_decode_buffer(const char *formatString, uint8_t *buffer, uint32_t b
 				break;
 			}
 
-			libtrace_assert(itemType == os_log_buffer_item_type_string, "expected buffer item to be a string");
-			libtrace_assert(itemSize == sizeof(const char*), "expected pointer size to match platform pointer length");
-
-			libtrace_assert(readScalar(&buffer[bufferIndex], itemSize, &pointer), "failed to read string pointer from buffer");
-			bufferIndex += itemSize;
-
-			formattedArgument = (char*)(uintptr_t)pointer;
-			formattedArgumentNeedsFree = false;
-			formattedArgumentLength = maxLength > SIZE_MAX ? SIZE_MAX : (size_t)maxLength;
+			if (itemType == os_log_buffer_item_type_string && itemSize == sizeof(const char*) && readScalar(&buffer[bufferIndex], itemSize, &pointer)) {
+				bufferIndex += itemSize;
+				formattedArgument = (char*)(uintptr_t)pointer;
+				formattedArgumentNeedsFree = false;
+				formattedArgumentLength = maxLength > SIZE_MAX ? SIZE_MAX : (size_t)maxLength;
+			} else {
+				libtrace_assert(itemType == os_log_buffer_item_type_string, "expected buffer item to be a string");
+				libtrace_assert(itemSize == sizeof(const char*), "expected pointer size to match platform pointer length");
+				bufferIndex += itemSize;
+				formattedArgument = "<invalid>";
+				formattedArgumentNeedsFree = false;
+			}
 
 			if (privacy == privacy_setting_unset) privacy = privacy_setting_private;
 		} else if (formatString[formatIndex] == 'S') {
@@ -311,36 +351,51 @@ char *os_log_decode_buffer(const char *formatString, uint8_t *buffer, uint32_t b
 				break;
 			}
 
-			libtrace_assert(itemType == os_log_buffer_item_type_wide_string || itemType == os_log_buffer_item_type_string, "expected buffer item to be a string");
-			libtrace_assert(itemSize == sizeof(const wchar_t*), "expected pointer size to match platform pointer length");
+			bool validWideType = (itemType == os_log_buffer_item_type_wide_string || itemType == os_log_buffer_item_type_string);
+			if (validWideType && itemSize == sizeof(const wchar_t*) && readScalar(&buffer[bufferIndex], itemSize, &pointer)) {
+				bufferIndex += itemSize;
 
-			libtrace_assert(readScalar(&buffer[bufferIndex], itemSize, &pointer), "failed to read string pointer from buffer");
-			bufferIndex += itemSize;
+				// technically, this is wrong; the output string will be a multi-byte string of whatever locale the system is currently using
+				// but we're kinda stuck with it because the input string *does* need to be in the current locale :/
+				// i wonder how Apple handles these in their libtrace...
 
-			// technically, this is wrong; the output string will be a multi-byte string of whatever locale the system is currently using
-			// but we're kinda stuck with it because the input string *does* need to be in the current locale :/
-			// i wonder how Apple handles these in their libtrace...
-
-			/* A NULL wide string prints "(null)" through the guard after this chain, like %s. */
-			if (pointer == 0) {
-				formattedArgumentNeedsFree = false;
-				formattedArgumentLength = maxLength > SIZE_MAX ? SIZE_MAX : (size_t)maxLength;
+				/* A NULL wide string prints "(null)" through the guard after this chain, like %s. */
+				if (pointer == 0) {
+					formattedArgumentNeedsFree = false;
+					formattedArgumentLength = maxLength > SIZE_MAX ? SIZE_MAX : (size_t)maxLength;
+				} else {
+					bool hasMaxWchars = (maxLength <= (uint64_t)PTRDIFF_MAX);
+					size_t maxWchars = hasMaxWchars ? (size_t)maxLength : 0;
+					wideArgument = (const wchar_t*)(uintptr_t)pointer;
+					formattedArgumentLength = hasMaxWchars
+						? wcsnrtombs(NULL, &wideArgument, maxWchars, 0, &state)
+						: wcsrtombs(NULL, &wideArgument, 0, &state);
+					libtrace_assert(formattedArgumentLength != (size_t)-1, "wide character string argument cannot be converted to multi-byte string");
+					if (formattedArgumentLength == (size_t)-1) {
+						formattedArgument = "<invalid>";
+						formattedArgumentNeedsFree = false;
+						formattedArgumentLength = SIZE_MAX;
+					} else {
+						formattedArgument = calloc(formattedArgumentLength + 1, sizeof(char));
+						if (formattedArgument != NULL) {
+							memset(&state, 0, sizeof(state));
+							wideArgument = (const wchar_t*)(uintptr_t)pointer;
+							size_t converted = hasMaxWchars
+								? wcsnrtombs(formattedArgument, &wideArgument, maxWchars, formattedArgumentLength, &state)
+								: wcsrtombs(formattedArgument, &wideArgument, formattedArgumentLength + 1, &state);
+							libtrace_assert(converted == formattedArgumentLength, "wide character string argument cannot be converted to multi-byte string");
+						} else {
+							formattedArgumentNeedsFree = false;
+							formattedArgumentLength = SIZE_MAX;
+						}
+					}
+				}
 			} else {
-				bool hasMaxWchars = (maxLength <= (uint64_t)PTRDIFF_MAX);
-				size_t maxWchars = hasMaxWchars ? (size_t)maxLength : 0;
-				wideArgument = (const wchar_t*)(uintptr_t)pointer;
-				formattedArgumentLength = hasMaxWchars
-					? wcsnrtombs(NULL, &wideArgument, maxWchars, 0, &state)
-					: wcsrtombs(NULL, &wideArgument, 0, &state);
-				libtrace_assert(formattedArgumentLength != (size_t)-1, "wide character string argument cannot be converted to multi-byte string");
-				formattedArgument = calloc(formattedArgumentLength + 1, sizeof(char));
-
-				memset(&state, 0, sizeof(state));
-				wideArgument = (const wchar_t*)(uintptr_t)pointer;
-				size_t converted = hasMaxWchars
-					? wcsnrtombs(formattedArgument, &wideArgument, maxWchars, formattedArgumentLength, &state)
-					: wcsrtombs(formattedArgument, &wideArgument, formattedArgumentLength + 1, &state);
-				libtrace_assert(converted == formattedArgumentLength, "wide character string argument cannot be converted to multi-byte string");
+				libtrace_assert(validWideType, "expected buffer item to be a string");
+				libtrace_assert(itemSize == sizeof(const wchar_t*), "expected pointer size to match platform pointer length");
+				bufferIndex += itemSize;
+				formattedArgument = "<invalid>";
+				formattedArgumentNeedsFree = false;
 			}
 
 			if (privacy == privacy_setting_unset) privacy = privacy_setting_private;
@@ -348,125 +403,146 @@ char *os_log_decode_buffer(const char *formatString, uint8_t *buffer, uint32_t b
 			uint64_t length = 0;
 			uint64_t pointer = 0;
 
-			libtrace_assert(itemType == os_log_buffer_item_type_count, "expected buffer item to be a count");
-			libtrace_assert(readScalar(&buffer[bufferIndex], itemSize, &length), "failed to read maximum data length from buffer");
-			bufferIndex += itemSize;
-			if (!readBufferItemHeader(buffer, bufferSize, &bufferIndex, &itemType, &privacy, &itemSize)) {
-				break;
-			}
-
-			libtrace_assert(itemType == os_log_buffer_item_type_pointer, "expected buffer item to be a pointer");
-			libtrace_assert(itemSize == sizeof(const void*), "expected pointer size to match platform pointer length");
-
-			libtrace_assert(readScalar(&buffer[bufferIndex], itemSize, &pointer), "failed to read pointer from buffer");
-			bufferIndex += itemSize;
-
-			/* A NULL pointer with a non-zero length prints "(null)" through the guard after this chain. */
-			if (pointer != 0 || length == 0) {
-				struct sbuf *dataHex = sbuf_new_auto();
-				sbuf_putc(dataHex, '<');
-
-				for (uint64_t i = 0; i < length; i++) {
-					sbuf_printf(dataHex, "%02x", ((const uint8_t*)(uintptr_t)pointer)[i]);
+			if (itemType == os_log_buffer_item_type_count) {
+				bool lengthOk = readScalar(&buffer[bufferIndex], itemSize, &length);
+				libtrace_assert(lengthOk, "failed to read maximum data length from buffer");
+				bufferIndex += itemSize;
+				if (!readBufferItemHeader(buffer, bufferSize, &bufferIndex, &itemType, &privacy, &itemSize)) {
+					break;
 				}
+				if (lengthOk && itemType == os_log_buffer_item_type_pointer && itemSize == sizeof(const void*) && readScalar(&buffer[bufferIndex], itemSize, &pointer)) {
+					bufferIndex += itemSize;
 
-				sbuf_putc(dataHex, '>');
-				formattedArgument = strdup(sbuf_data(dataHex));
-				sbuf_delete(dataHex);
+					/* A NULL pointer with a non-zero length prints "(null)" through the guard after this chain. */
+					if (pointer != 0 || length == 0) {
+						struct sbuf *dataHex = sbuf_new_auto();
+						sbuf_putc(dataHex, '<');
+
+						for (uint64_t i = 0; i < length; i++) {
+							sbuf_printf(dataHex, "%02x", ((const uint8_t*)(uintptr_t)pointer)[i]);
+						}
+
+						sbuf_putc(dataHex, '>');
+						formattedArgument = strdup(sbuf_data(dataHex));
+						sbuf_delete(dataHex);
+					}
+				} else {
+					libtrace_assert(itemType == os_log_buffer_item_type_pointer, "expected buffer item to be a pointer");
+					libtrace_assert(itemSize == sizeof(const void*), "expected pointer size to match platform pointer length");
+					bufferIndex += itemSize;
+					formattedArgument = "<invalid>";
+					formattedArgumentNeedsFree = false;
+				}
+			} else {
+				libtrace_assert(itemType == os_log_buffer_item_type_count, "expected buffer item to be a count");
+				bufferIndex += itemSize;
+				formattedArgument = "<invalid>";
+				formattedArgumentNeedsFree = false;
 			}
 
 			if (privacy == privacy_setting_unset) privacy = privacy_setting_private;
 		} else if (formatString[formatIndex] == '@') {
-			uint64_t integer;
+			uint64_t integer = 0;
 			id object = nil;
 			NSString* description = nil;
 
-			libtrace_assert(itemType == os_log_buffer_item_type_objc, "expected buffer item to be an object pointer");
-			libtrace_assert(readScalar(&buffer[bufferIndex], itemSize, (uint64_t*)&integer), "failed to read object pointer from buffer");
-			bufferIndex += itemSize;
+			if (itemType == os_log_buffer_item_type_objc && itemSize == sizeof(id) && readScalar(&buffer[bufferIndex], itemSize, &integer)) {
+				bufferIndex += itemSize;
+				object = (id)(uintptr_t)integer;
 
-			object = (id)integer;
+				/* A nil object prints "(null)" through the guard after this chain. */
+				if (object != nil) @autoreleasepool {
+					description = [object description];
+					const char* descriptionUTF8 = description ? description.UTF8String : NULL;
 
-			/* A nil object prints "(null)" through the guard after this chain. */
-			if (object != nil) @autoreleasepool {
-				description = [object description];
-				const char* descriptionUTF8 = description ? description.UTF8String : NULL;
-
-				/* UTF8String is NULL for a string that cannot be converted; strdup(NULL) would crash. */
-				if (descriptionUTF8) {
-					formattedArgument = strdup(descriptionUTF8);
-				} else {
-					asprintf(&formattedArgument, "<%s: %p>", object_getClassName(object), object);
+					/* UTF8String is NULL for a string that cannot be converted; strdup(NULL) would crash. */
+					if (descriptionUTF8) {
+						formattedArgument = strdup(descriptionUTF8);
+					} else {
+						if (asprintf(&formattedArgument, "<%s: %p>", object_getClassName(object), object) < 0) {
+							formattedArgument = NULL;
+						}
+					}
 				}
+			} else {
+				libtrace_assert(itemType == os_log_buffer_item_type_objc, "expected buffer item to be an object pointer");
+				libtrace_assert(itemSize == sizeof(id), "expected pointer size to match platform pointer length");
+				bufferIndex += itemSize;
+				formattedArgument = "<invalid>";
+				formattedArgumentNeedsFree = false;
 			}
 
 			if (privacy == privacy_setting_unset) privacy = privacy_setting_private;
 		} else if (formatString[formatIndex] == 'm') {
-			libtrace_assert(itemType == os_log_buffer_item_type_errno, "expected buffer item to be a request for errno");
-			libtrace_assert(itemSize == 0, "expected item size to be 0");
-
-			formattedArgument = strdup(strerror(errno));
+			if (itemType == os_log_buffer_item_type_errno && itemSize == 0) {
+				formattedArgument = strdup(strerror(errno));
+			} else {
+				libtrace_assert(itemType == os_log_buffer_item_type_errno, "expected buffer item to be a request for errno");
+				libtrace_assert(itemSize == 0, "expected item size to be 0");
+				bufferIndex += itemSize;
+				formattedArgument = "<invalid>";
+				formattedArgumentNeedsFree = false;
+			}
 
 			if (privacy == privacy_setting_unset) privacy = privacy_setting_public;
 		} else if (formatString[formatIndex] == 'c') {
-			uint64_t integer;
-			char character;
+			uint64_t integer = 0;
 
-			libtrace_assert(itemType == os_log_buffer_item_type_scalar, "expected buffer item to be a scalar");
-			libtrace_assert(itemSize == 1, "expected item size to be 1");
-			libtrace_assert(readScalar(&buffer[bufferIndex], itemSize, (uint64_t*)&integer), "failed to read scalar from buffer");
-			bufferIndex += itemSize;
-
-			character = (char)integer;
-			asprintf(&formattedArgument, "%c", character);
+			if (readExpectedScalar(buffer, &bufferIndex, itemType, itemSize, 0, true, &integer, &formattedArgument, &formattedArgumentNeedsFree)) {
+				if (asprintf(&formattedArgument, "%c", (char)integer) < 0) {
+					formattedArgument = NULL;
+				}
+			}
 
 			if (privacy == privacy_setting_unset) privacy = privacy_setting_public;
 		} else if (formatString[formatIndex] == 'd' || formatString[formatIndex] == 'i') {
-			int64_t integer;
+			uint64_t integer = 0;
 
-			libtrace_assert(itemType == os_log_buffer_item_type_scalar, "expected buffer item to be a scalar");
-			libtrace_assert(readScalar(&buffer[bufferIndex], itemSize, (uint64_t*)&integer), "failed to read scalar from buffer");
-			bufferIndex += itemSize;
-
-			asprintf(&formattedArgument, "%lld", integer);
+			if (readExpectedScalar(buffer, &bufferIndex, itemType, itemSize, 0, false, &integer, &formattedArgument, &formattedArgumentNeedsFree)) {
+				if (asprintf(&formattedArgument, "%lld", (long long)(int64_t)integer) < 0) {
+					formattedArgument = NULL;
+				}
+			}
 
 			if (privacy == privacy_setting_unset) privacy = privacy_setting_public;
 		} else if (formatString[formatIndex] == 'u' || formatString[formatIndex] == 'o' || formatString[formatIndex] == 'x' || formatString[formatIndex] == 'X') {
-			uint64_t integer;
+			uint64_t integer = 0;
 			char format[] = { '%', 'l', 'l', formatString[formatIndex], '\0' };
 
-			libtrace_assert(itemType == os_log_buffer_item_type_scalar, "expected buffer item to be a scalar");
-			libtrace_assert(readScalar(&buffer[bufferIndex], itemSize, (uint64_t*)&integer), "failed to read scalar from buffer");
-			bufferIndex += itemSize;
-
-			asprintf(&formattedArgument, format, integer);
+			if (readExpectedScalar(buffer, &bufferIndex, itemType, itemSize, 0, false, &integer, &formattedArgument, &formattedArgumentNeedsFree)) {
+				if (asprintf(&formattedArgument, format, (unsigned long long)integer) < 0) {
+					formattedArgument = NULL;
+				}
+			}
 
 			if (privacy == privacy_setting_unset) privacy = privacy_setting_public;
 		} else if (formatString[formatIndex] == 'p') {
-			uint64_t integer;
-			void* pointer = NULL;
+			uint64_t integer = 0;
 
-			libtrace_assert(itemType == os_log_buffer_item_type_scalar, "expected buffer item to be a scalar");
-			libtrace_assert(readScalar(&buffer[bufferIndex], itemSize, (uint64_t*)&integer), "failed to read scalar from buffer");
-			bufferIndex += itemSize;
-
-			pointer = (void*)integer;
-			asprintf(&formattedArgument, "%p", pointer);
+			if (readExpectedScalar(buffer, &bufferIndex, itemType, itemSize, sizeof(void*), false, &integer, &formattedArgument, &formattedArgumentNeedsFree)) {
+				if (asprintf(&formattedArgument, "%p", (void*)(uintptr_t)integer) < 0) {
+					formattedArgument = NULL;
+				}
+			}
 
 			if (privacy == privacy_setting_unset) privacy = privacy_setting_private;
 		} else if (formatString[formatIndex] == 'f' || formatString[formatIndex] == 'F' || formatString[formatIndex] == 'e' || formatString[formatIndex] == 'E' || formatString[formatIndex] == 'g' || formatString[formatIndex] == 'G' || formatString[formatIndex] == 'a' || formatString[formatIndex] == 'A') {
-			double decimal;
+			uint64_t raw = 0;
+			double decimal = 0.0;
 			char format[] = { '%', formatString[formatIndex], '\0' };
 
-			libtrace_assert(itemType == os_log_buffer_item_type_scalar, "expected buffer item to be a scalar");
-			libtrace_assert(readScalar(&buffer[bufferIndex], itemSize, (uint64_t*)&decimal), "failed to read scalar from buffer");
-			bufferIndex += itemSize;
-
-			asprintf(&formattedArgument, format, decimal);
+			if (readExpectedScalar(buffer, &bufferIndex, itemType, itemSize, sizeof(double), false, &raw, &formattedArgument, &formattedArgumentNeedsFree)) {
+				memcpy(&decimal, &raw, sizeof(decimal));
+				if (asprintf(&formattedArgument, format, decimal) < 0) {
+					formattedArgument = NULL;
+				}
+			}
 
 			if (privacy == privacy_setting_unset) privacy = privacy_setting_public;
 		} else {
-			asprintf(&formattedArgument, "<missing formatter for %%%c>", formatString[formatIndex]);
+			if (asprintf(&formattedArgument, "<missing formatter for %%%c>", formatString[formatIndex]) < 0) {
+				formattedArgument = NULL;
+			}
 
 			// skip the item in the buffer
 			bufferIndex += itemSize;
