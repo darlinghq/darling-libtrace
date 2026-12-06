@@ -35,6 +35,8 @@
 #include <time.h>
 #include <unistd.h>
 #include <os/log.h>
+#include <stdlib.h>
+#include <string.h>
 #import <os/object_private.h>
 
 #ifdef os_log_create
@@ -70,13 +72,6 @@ static asl_object_t get_client() {
 	return client;
 };
 
-bool os_log_type_enabled(os_log_t log, os_log_type_t type) {
-	if (log == NULL) return false;
-	if (log->magic == OS_LOG_DISABLED_MAGIC) return false;
-
-	return true;
-}
-
 __XNU_PRIVATE_EXTERN
 char *os_log_decode_buffer(const char *formatString, uint8_t *buffer, uint32_t bufferSize);
 __XNU_PRIVATE_EXTERN
@@ -98,6 +93,32 @@ static bool os_log_stderr_enabled(void) {
 		__atomic_store_n(&state, current, __ATOMIC_RELAXED);
 	}
 	return current == 2;
+}
+
+// Which of the optional types are captured. Default, error and fault are always enabled. The public os_log documentation
+// says that debug messages are not persisted by default and that info messages are kept in memory only; Darling has no
+// log store, so both are dropped unless asked for. How to ask is a Darling configuration knob, not a claim about macOS
+// (whose switch is `log config`, which Darling lacks): OS_ACTIVITY_MODE=debug enables debug and info, OS_ACTIVITY_MODE=info
+// enables info, and OS_ACTIVITY_DT_MODE (above) enables info because that mode prints info messages. Any other value of
+// OS_ACTIVITY_MODE changes nothing. The environment is read once, on first use. A type that is not captured returns
+// before any buffer is formatted or any ASL message is built. Test: tests/host/os-log-levels.c.
+static bool type_enabled(os_log_type_t type) {
+	static bool info_enabled, debug_enabled;
+	static dispatch_once_t token;
+	if (type != OS_LOG_TYPE_INFO && type != OS_LOG_TYPE_DEBUG) return true;
+	dispatch_once(&token, ^{
+		const char *mode = getenv("OS_ACTIVITY_MODE");
+		debug_enabled = mode != NULL && strcmp(mode, "debug") == 0;
+		info_enabled = debug_enabled || (mode != NULL && strcmp(mode, "info") == 0) || os_log_stderr_enabled();
+	});
+	return type == OS_LOG_TYPE_INFO ? info_enabled : debug_enabled;
+}
+
+bool os_log_type_enabled(os_log_t log, os_log_type_t type) {
+	if (log == NULL) return false;
+	if (log->magic == OS_LOG_DISABLED_MAGIC) return false;
+
+	return type_enabled(type);
 }
 
 // libsystem_kernel; the id pthread_threadid_np reports (libsystem_trace is below libpthread)
@@ -127,6 +148,7 @@ _os_log_impl(void *dso, os_log_t log, os_log_type_t type, const char *format, ui
 	if (log->magic == OS_LOG_DISABLED_MAGIC) return;
 	libtrace_precondition(log->magic == OS_LOG_DEFAULT_MAGIC || log->magic == OS_LOG_MAGIC, "Invalid os_log_t pointer parameter passed to _os_log_impl()");
 	libtrace_precondition(type >= OS_LOG_TYPE_DEFAULT && type <= OS_LOG_TYPE_FAULT, "Invalid os_log_type_t parameter passed to _os_log_impl()");
+	if (!type_enabled(type)) return;
 
 	aslmsg message = asl_new(ASL_TYPE_MSG);
 	asl_set(message, "os_log(3)", "TRUE");

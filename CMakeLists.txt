@@ -48,3 +48,6 @@ add_test(NAME libtrace_host_os_log_create COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}
 
 # Host-only OS_ACTIVITY_DT_MODE test: runs os_log.c against stub headers, no Darling build needed.
 add_test(NAME libtrace_host_os_log_stderr COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/host/run-stderr.sh)
+
+# Host-only os_log type enablement test: runs os_log.c against stub headers and counting ASL stubs.
+add_test(NAME libtrace_host_os_log_levels COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/host/run-levels.sh)
