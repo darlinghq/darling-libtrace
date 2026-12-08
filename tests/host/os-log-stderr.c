@@ -74,7 +74,7 @@ static void *logger(void *arg)
 	return NULL;
 }
 
-enum { ONCE, RACE, TYPED, NAMELESS, DISABLED, FORMAT_CHARS, DEBUG_TYPE, DEFAULT_LOG };
+enum { ONCE, RACE, TYPED, NAMELESS, DISABLED, FORMAT_CHARS, DEBUG_TYPE, DEFAULT_LOG, DEBUG_OFF, INFO_TYPE };
 
 static void child(int what, const char *env, FILE *out, FILE *err)
 {
@@ -109,7 +109,14 @@ static void child(int what, const char *env, FILE *out, FILE *err)
 		build("%s%n%x");
 		logger(NULL);
 		break;
+	case DEBUG_OFF:
+		_os_log_impl(NULL, &app, OS_LOG_TYPE_DEBUG, "user=%{public}s", buf, size);
+		break;
+	case INFO_TYPE:
+		_os_log_impl(NULL, &app, OS_LOG_TYPE_INFO, "user=%{public}s", buf, size);
+		break;
 	case DEBUG_TYPE:
+		setenv("OS_ACTIVITY_MODE", "debug", 1); // debug reaches ASL only when asked for
 		_os_log_impl(NULL, &app, OS_LOG_TYPE_DEBUG, "user=%{public}s", buf, size);
 		break;
 	case DEFAULT_LOG:
@@ -193,6 +200,9 @@ int main(void)
 	run("one", ONCE, "1", 2, TAIL, ASL ASL);
 	run("error type", TYPED, "YES", 1, "[ui] user=alice\n", "asl:3:user=alice\n");
 	run("debug type is not echoed", DEBUG_TYPE, "YES", 0, "", "asl:7:user=alice\n");
+	run("debug is dropped by default", DEBUG_OFF, "YES", 0, "", "");
+	run("info is echoed in this mode", INFO_TYPE, "YES", 1, "[ui] user=alice\n", "asl:6:user=alice\n");
+	run("info is not echoed without it", INFO_TYPE, NULL, 0, "", ASL);
 	run("empty category keeps its brackets", NAMELESS, "YES", 1, "[] user=alice\n", ASL);
 	run("default log has no brackets", DEFAULT_LOG, "YES", 1, "user=alice\n", ASL);
 	run("format characters in argument", FORMAT_CHARS, "YES", 1, "[ui] user=%s%n%x\n", "asl:6:user=%s%n%x\n");
