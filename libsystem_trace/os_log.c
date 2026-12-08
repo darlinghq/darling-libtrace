@@ -95,23 +95,25 @@ static bool os_log_stderr_enabled(void) {
 	return current == 2;
 }
 
-// Which of the optional types are captured. Default, error and fault are always enabled. The public os_log documentation
-// says that debug messages are not persisted by default and that info messages are kept in memory only; Darling has no
-// log store, so both are dropped unless asked for. How to ask is a Darling configuration knob, not a claim about macOS
-// (whose switch is `log config`, which Darling lacks): OS_ACTIVITY_MODE=debug enables debug and info, OS_ACTIVITY_MODE=info
-// enables info, and OS_ACTIVITY_DT_MODE (above) enables info because that mode prints info messages. Any other value of
-// OS_ACTIVITY_MODE changes nothing. The environment is read once, on first use. A type that is not captured returns
-// before any buffer is formatted or any ASL message is built. Test: tests/host/os-log-levels.c.
+// Whether debug messages are captured. Default, info, error and fault are always enabled. The public os_log documentation
+// says that debug messages are not persisted by default; Darling has no log store, so they are dropped unless asked for,
+// and a dropped debug message returns before any buffer is formatted or any ASL message is built.
+//
+// QUIRK: os_log_type_enabled() is false for OS_LOG_TYPE_DEBUG unless the environment has OS_ACTIVITY_MODE=debug, and true
+// for info without any setting. How debug is switched on is not in the public reference documentation. Evidence:
+// black-box observation on macOS 26.7.3 and 10.14.4, the same on both (tier 2): os_log_type_enabled() was 1 for default, info, error and fault and 0
+// for debug with no environment and with OS_ACTIVITY_DT_MODE set; 1 for debug with OS_ACTIVITY_MODE=debug; 0 for debug
+// with OS_ACTIVITY_MODE=info. (OS_ACTIVITY_MODE=disable made every type 0 on both; that is not reproduced.) The
+// environment is read once, on first use. Test: tests/host/os-log-levels.c.
 static bool type_enabled(os_log_type_t type) {
-	static bool info_enabled, debug_enabled;
+	static bool debug_enabled;
 	static dispatch_once_t token;
-	if (type != OS_LOG_TYPE_INFO && type != OS_LOG_TYPE_DEBUG) return true;
+	if (type != OS_LOG_TYPE_DEBUG) return true;
 	dispatch_once(&token, ^{
 		const char *mode = getenv("OS_ACTIVITY_MODE");
 		debug_enabled = mode != NULL && strcmp(mode, "debug") == 0;
-		info_enabled = debug_enabled || (mode != NULL && strcmp(mode, "info") == 0) || os_log_stderr_enabled();
 	});
-	return type == OS_LOG_TYPE_INFO ? info_enabled : debug_enabled;
+	return debug_enabled;
 }
 
 bool os_log_type_enabled(os_log_t log, os_log_type_t type) {

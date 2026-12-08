@@ -1,5 +1,5 @@
-// os_log type enablement, observed from a guest process: debug and info are off unless OS_ACTIVITY_MODE asks for them,
-// default, error and fault are always on, and a debug call that is off is cheap (100000 of them finish in well under a
+// os_log type enablement, observed from a guest process: debug is off unless OS_ACTIVITY_MODE=debug asks for it
+// (info, default, error and fault are always on, as observed on macOS 26.7.3), and a debug call that is off is cheap (100000 of them finish in well under a
 // second; formatting and sending each one used to take far longer). A second pass with OS_ACTIVITY_DT_MODE set checks
 // that os_log_error still reaches the log, through the stderr echo, while os_log_debug does not.
 //   clang -o /tmp/os-log-levels tests/os-log-levels.c   (run inside Darwin; any arch)
@@ -53,8 +53,7 @@ int main(int argc, char** argv)
 	check(os_log_type_enabled(log, OS_LOG_TYPE_FAULT), "fault is enabled");
 	check(os_log_type_enabled(log, OS_LOG_TYPE_DEBUG) == (getenv("OS_ACTIVITY_MODE") && !strcmp(getenv("OS_ACTIVITY_MODE"), "debug")),
 		"debug follows OS_ACTIVITY_MODE=debug");
-	check(os_log_type_enabled(log, OS_LOG_TYPE_INFO) == (dt || (getenv("OS_ACTIVITY_MODE") && (!strcmp(getenv("OS_ACTIVITY_MODE"), "debug") || !strcmp(getenv("OS_ACTIVITY_MODE"), "info")))),
-		"info follows OS_ACTIVITY_MODE and the DT mode");
+	check(os_log_type_enabled(log, OS_LOG_TYPE_INFO), "info is enabled");
 	check(!os_log_type_enabled(NULL, OS_LOG_TYPE_ERROR), "a NULL log is disabled");
 
 	if (getenv("OS_ACTIVITY_MODE") == NULL) {

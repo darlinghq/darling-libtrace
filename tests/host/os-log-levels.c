@@ -1,5 +1,5 @@
-// os_log type enablement: debug and info are off by default and turned on by OS_ACTIVITY_MODE, and a type that is
-// off costs no hex formatting, no decoding and no ASL message. Run by run-levels.sh against the real os_log.c.
+// os_log type enablement: debug is off by default and turned on by OS_ACTIVITY_MODE=debug, the other types are always on
+// (as observed on macOS 26.7.3), and a debug message that is off costs no hex formatting, no decoding and no ASL message. Run by run-levels.sh against the real os_log.c.
 // argv[1] is OS_ACTIVITY_MODE and argv[2] OS_ACTIVITY_DT_MODE ("" = unset); run once per combination, the environment is read once.
 #include <assert.h>
 #include <stdio.h>
@@ -45,18 +45,16 @@ static void emit(os_log_t log, os_log_type_t type)
 int main(int argc, char **argv)
 {
 	const char *mode = argc > 1 ? argv[1] : "";
-	int want_info = !strcmp(mode, "info") || !strcmp(mode, "debug");
 	int want_debug = !strcmp(mode, "debug");
 	const char *dt = argc > 2 ? argv[2] : "";
 	if (*mode) setenv("OS_ACTIVITY_MODE", mode, 1); else unsetenv("OS_ACTIVITY_MODE");
 	if (*dt) setenv("OS_ACTIVITY_DT_MODE", dt, 1); else unsetenv("OS_ACTIVITY_DT_MODE");
-	want_info |= *dt != 0;
 
 	os_log_t log = os_log_create("com.example.levels", "t");
 	assert(os_log_type_enabled(log, OS_LOG_TYPE_DEFAULT));
 	assert(os_log_type_enabled(log, OS_LOG_TYPE_ERROR));
 	assert(os_log_type_enabled(log, OS_LOG_TYPE_FAULT));
-	assert(os_log_type_enabled(log, OS_LOG_TYPE_INFO) == want_info);
+	assert(os_log_type_enabled(log, OS_LOG_TYPE_INFO));
 	assert(os_log_type_enabled(log, OS_LOG_TYPE_DEBUG) == want_debug);
 	assert(os_log_is_debug_enabled(log) == want_debug);
 	assert(!os_log_type_enabled(NULL, OS_LOG_TYPE_ERROR));
@@ -69,7 +67,7 @@ int main(int argc, char **argv)
 
 	long before = asl_logs;
 	for (int i = 0; i < 1000; i++) emit(log, OS_LOG_TYPE_INFO);
-	assert(asl_logs - before == (want_info ? 1000 : 0));
+	assert(asl_logs - before == 1000);
 
 	before = asl_logs;
 	emit(log, OS_LOG_TYPE_ERROR);

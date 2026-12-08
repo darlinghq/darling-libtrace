@@ -202,7 +202,7 @@ int main(void)
 	run("debug type is not echoed", DEBUG_TYPE, "YES", 0, "", "asl:7:user=alice\n");
 	run("debug is dropped by default", DEBUG_OFF, "YES", 0, "", "");
 	run("info is echoed in this mode", INFO_TYPE, "YES", 1, "[ui] user=alice\n", "asl:6:user=alice\n");
-	run("info is dropped without it", INFO_TYPE, NULL, 0, "", "");
+	run("info is not echoed without it", INFO_TYPE, NULL, 0, "", ASL);
 	run("empty category keeps its brackets", NAMELESS, "YES", 1, "[] user=alice\n", ASL);
 	run("default log has no brackets", DEFAULT_LOG, "YES", 1, "user=alice\n", ASL);
 	run("format characters in argument", FORMAT_CHARS, "YES", 1, "[ui] user=%s%n%x\n", "asl:6:user=%s%n%x\n");
