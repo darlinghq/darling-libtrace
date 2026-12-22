@@ -11,6 +11,12 @@
 #include <asl.h>
 #include "os_log_s.h"
 
+struct os_log_message_s;
+typedef void (^hook_t)(os_log_type_t type, struct os_log_message_s *message);
+hook_t os_log_set_hook(os_log_type_t level, hook_t hook);
+char *os_log_copy_message_string(struct os_log_message_s *message);
+void *_Block_copy(const void *block) { return (void *)block; }
+
 static long asl_logs, asl_news, hex_calls, decode_calls;
 static int last_level;
 
@@ -34,7 +40,7 @@ const struct { int unused; } OS_os_log_class;
 void *_os_object_alloc(const void *cls, size_t size) { return calloc(1, size); }
 void _libtrace_assert_fail(const char *message, ...) { fprintf(stderr, "%s\n", message); abort(); }
 const char *os_log_buffer_to_hex_string(const uint8_t *b, uint32_t n) { hex_calls++; return strdup(""); }
-char *os_log_decode_buffer(const char *f, uint8_t *b, uint32_t n) { decode_calls++; return strdup(""); }
+char *os_log_decode_buffer(const char *f, uint8_t *b, uint32_t n) { decode_calls++; return strdup(f); }
 
 static void emit(os_log_t log, os_log_type_t type)
 {
@@ -75,6 +81,34 @@ int main(int argc, char **argv)
 	emit(log, OS_LOG_TYPE_DEFAULT);
 	emit(log, OS_LOG_TYPE_FAULT);
 	assert(asl_logs == before + 3 && last_level == ASL_LEVEL_ALERT);
+
+	// the hook sees messages of its level and above, and none after it is removed
+	static int seen;
+	static os_log_type_t seen_type;
+	hook_t hook = ^(os_log_type_t type, struct os_log_message_s *message) {
+		char *text = os_log_copy_message_string(message);
+		assert(!strcmp(text, "x"));
+		free(text);
+		seen++;
+		seen_type = type;
+	};
+	assert(os_log_set_hook(OS_LOG_TYPE_DEFAULT, hook) == NULL);
+	emit(log, OS_LOG_TYPE_INFO);
+	emit(log, OS_LOG_TYPE_DEBUG);
+	assert(seen == 0);
+	emit(log, OS_LOG_TYPE_DEFAULT);
+	assert(seen == 1 && seen_type == OS_LOG_TYPE_DEFAULT);
+	emit(log, OS_LOG_TYPE_ERROR);
+	assert(seen == 2 && seen_type == OS_LOG_TYPE_ERROR);
+	assert(os_log_set_hook(OS_LOG_TYPE_DEBUG, hook) == hook);
+	emit(log, OS_LOG_TYPE_INFO);
+	assert(seen == 3);
+	emit(log, OS_LOG_TYPE_DEBUG);
+	assert(seen == (want_debug ? 4 : 3));
+	assert(os_log_set_hook(0, NULL) == hook);
+	emit(log, OS_LOG_TYPE_FAULT);
+	assert(seen == (want_debug ? 4 : 3));
+	assert(os_log_copy_message_string(NULL) == NULL);
 	printf("PASS mode=%s dt=%s\n", *mode ? mode : "(unset)", *dt ? dt : "(unset)");
 	return 0;
 }

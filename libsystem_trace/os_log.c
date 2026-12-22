@@ -75,6 +75,8 @@ static asl_object_t get_client() {
 __XNU_PRIVATE_EXTERN
 char *os_log_decode_buffer(const char *formatString, uint8_t *buffer, uint32_t bufferSize);
 __XNU_PRIVATE_EXTERN
+void _os_log_call_hook(os_log_t log, os_log_type_t type, const char *format, uint8_t *buf, uint32_t size);
+__XNU_PRIVATE_EXTERN
 const char *os_log_buffer_to_hex_string(const uint8_t *buffer, uint32_t buffer_size);
 
 // QUIRK: with OS_ACTIVITY_DT_MODE present in the environment (any value, even an empty one), macOS prints every
@@ -192,6 +194,7 @@ _os_log_impl(void *dso, os_log_t log, os_log_type_t type, const char *format, ui
 	char *decodedBuffer = os_log_decode_buffer(format, buf, size);
 	if (type != OS_LOG_TYPE_DEBUG && os_log_stderr_enabled())
 		os_log_echo_to_stderr(log, decodedBuffer ? decodedBuffer : "(undecodable)");
+	_os_log_call_hook(log, type, format, buf, size);
 	asl_log(get_client(), message, level, "%s", decodedBuffer);
 	asl_release(message);
 	free(decodedBuffer);
