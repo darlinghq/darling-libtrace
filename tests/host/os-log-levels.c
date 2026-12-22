@@ -2,6 +2,8 @@
 // (as observed on macOS 26.7.3), and a debug message that is off costs no hex formatting, no decoding and no ASL message. Run by run-levels.sh against the real os_log.c.
 // argv[1] is OS_ACTIVITY_MODE and argv[2] OS_ACTIVITY_DT_MODE ("" = unset); run once per combination, the environment is read once.
 #include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,7 +13,18 @@
 #include <asl.h>
 #include "os_log_s.h"
 
-struct os_log_message_s;
+// as declared in WebKit's OSLogSPI.h
+struct os_log_message_s {
+	uint64_t trace_id;
+	char padding[80];
+	const char *format;
+	const uint8_t *buffer;
+	size_t buffer_sz;
+	const uint8_t *privdata;
+	size_t privdata_sz;
+	const char *subsystem;
+	const char *category;
+};
 typedef void (^hook_t)(os_log_type_t type, struct os_log_message_s *message);
 hook_t os_log_set_hook(os_log_type_t level, hook_t hook);
 char *os_log_copy_message_string(struct os_log_message_s *message);
@@ -22,7 +35,7 @@ static int last_level;
 
 asl_object_t asl_open(const char *i, const char *f, unsigned o) { return (void *)1; }
 aslmsg asl_new(unsigned t) { asl_news++; return (void *)1; }
-int asl_set(aslmsg m, const char *k, const char *v) { return 0; }
+int asl_set(aslmsg m, const char *k, const char *v) { errno = EBADF; return 0; }
 int asl_log(asl_object_t c, aslmsg m, int level, const char *f, ...) { asl_logs++; last_level = level; return 0; }
 void asl_release(asl_object_t o) {}
 void *_NSConcreteGlobalBlock[32];
@@ -44,7 +57,8 @@ char *os_log_decode_buffer(const char *f, uint8_t *b, uint32_t n) { decode_calls
 
 static void emit(os_log_t log, os_log_type_t type)
 {
-	uint8_t buf[4] = {0};
+	uint8_t buf[4] = {1, 2, 3, 4};
+	errno = EACCES;
 	_os_log_impl(NULL, log, type, "x", buf, sizeof buf);
 }
 
@@ -88,6 +102,9 @@ int main(int argc, char **argv)
 	hook_t hook = ^(os_log_type_t type, struct os_log_message_s *message) {
 		char *text = os_log_copy_message_string(message);
 		assert(!strcmp(text, "x"));
+		assert(errno == EACCES);
+		assert(message->buffer_sz == 4 && !memcmp(message->buffer, "\1\2\3\4", 4));
+		assert(!strcmp(message->subsystem, "com.example.levels") && !strcmp(message->category, "t"));
 		free(text);
 		seen++;
 		seen_type = type;
@@ -104,10 +121,12 @@ int main(int argc, char **argv)
 	emit(log, OS_LOG_TYPE_INFO);
 	assert(seen == 3);
 	emit(log, OS_LOG_TYPE_DEBUG);
-	assert(seen == (want_debug ? 4 : 3));
+	assert(seen == 4 && seen_type == OS_LOG_TYPE_DEBUG);
+	assert(os_log_type_enabled(log, OS_LOG_TYPE_DEBUG));
 	assert(os_log_set_hook(0, NULL) == hook);
+	assert(os_log_type_enabled(log, OS_LOG_TYPE_DEBUG) == want_debug);
 	emit(log, OS_LOG_TYPE_FAULT);
-	assert(seen == (want_debug ? 4 : 3));
+	assert(seen == 4);
 	assert(os_log_copy_message_string(NULL) == NULL);
 	printf("PASS mode=%s dt=%s\n", *mode ? mode : "(unset)", *dt ? dt : "(unset)");
 	return 0;

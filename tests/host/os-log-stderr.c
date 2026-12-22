@@ -189,6 +189,7 @@ static void run(const char *name, int what, const char *env, int want_lines, con
 
 #define TAIL "[ui] user=alice\n"
 #define ASL "asl:6:user=alice\n"
+bool _os_log_hook_wants(os_log_type_t type) { return false; }
 void _os_log_call_hook(os_log_t log, os_log_type_t type, const char *format, uint8_t *buf, uint32_t size) {}
 
 int main(void)

@@ -1,5 +1,6 @@
 #include <Block.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <os/log.h>
@@ -43,13 +44,22 @@ severity(os_log_type_t type)
 	}
 }
 
+// Whether a hook is installed that wants messages of this type.
+__XNU_PRIVATE_EXTERN
+bool
+_os_log_hook_wants(os_log_type_t type)
+{
+	return atomic_load_explicit(&current_hook, memory_order_acquire) != 0 &&
+		severity(type) >= severity(atomic_load_explicit(&current_hook_level, memory_order_relaxed));
+}
+
 // Passes a message to the installed hook, if it wants this type.
 __XNU_PRIVATE_EXTERN
 void
 _os_log_call_hook(os_log_t log, os_log_type_t type, const char *format, uint8_t *buf, uint32_t size)
 {
 	os_log_hook_s hook = (os_log_hook_s)atomic_load_explicit(&current_hook, memory_order_acquire);
-	if (hook == NULL || severity(type) < severity(atomic_load_explicit(&current_hook_level, memory_order_relaxed)))
+	if (hook == NULL || !_os_log_hook_wants(type))
 		return;
 
 	struct os_log_message_s message = {
