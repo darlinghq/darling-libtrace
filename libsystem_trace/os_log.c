@@ -28,6 +28,7 @@
 #include "os_log_s.h"
 #include "libtrace_assert.h"
 #include <asl.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,6 +76,10 @@ static asl_object_t get_client() {
 __XNU_PRIVATE_EXTERN
 char *os_log_decode_buffer(const char *formatString, uint8_t *buffer, uint32_t bufferSize);
 __XNU_PRIVATE_EXTERN
+bool _os_log_hook_wants(os_log_type_t type);
+__XNU_PRIVATE_EXTERN
+void _os_log_call_hook(os_log_t log, os_log_type_t type, const char *format, uint8_t *buf, uint32_t size);
+__XNU_PRIVATE_EXTERN
 const char *os_log_buffer_to_hex_string(const uint8_t *buffer, uint32_t buffer_size);
 
 // QUIRK: with OS_ACTIVITY_DT_MODE present in the environment (any value, even an empty one), macOS prints every
@@ -104,7 +109,8 @@ static bool os_log_stderr_enabled(void) {
 // black-box observation on macOS 26.7.3 and 10.14.4, the same on both (tier 2): os_log_type_enabled() was 1 for default, info, error and fault and 0
 // for debug with no environment and with OS_ACTIVITY_DT_MODE set; 1 for debug with OS_ACTIVITY_MODE=debug; 0 for debug
 // with OS_ACTIVITY_MODE=info. (OS_ACTIVITY_MODE=disable made every type 0 on both; that is not reproduced.) The
-// environment is read once, on first use. Test: tests/host/os-log-levels.c.
+// environment is read once, on first use. A hook for debug messages (os_log_set_hook) switches them on too: WebKit and
+// vrevm of security-pcc install one to get them. Test: tests/host/os-log-levels.c.
 static bool type_enabled(os_log_type_t type) {
 	static bool debug_enabled;
 	static dispatch_once_t token;
@@ -113,7 +119,7 @@ static bool type_enabled(os_log_type_t type) {
 		const char *mode = getenv("OS_ACTIVITY_MODE");
 		debug_enabled = mode != NULL && strcmp(mode, "debug") == 0;
 	});
-	return debug_enabled;
+	return debug_enabled || _os_log_hook_wants(type);
 }
 
 bool os_log_type_enabled(os_log_t log, os_log_type_t type) {
@@ -146,6 +152,7 @@ static void os_log_echo_to_stderr(os_log_t log, const char *text) {
 
 void
 _os_log_impl(void *dso, os_log_t log, os_log_type_t type, const char *format, uint8_t *buf, uint32_t size) {
+	int saved_errno = errno;
 	libtrace_precondition(log != NULL, "os_log_t cannot be NULL");
 	if (log->magic == OS_LOG_DISABLED_MAGIC) return;
 	libtrace_precondition(log->magic == OS_LOG_DEFAULT_MAGIC || log->magic == OS_LOG_MAGIC, "Invalid os_log_t pointer parameter passed to _os_log_impl()");
@@ -192,6 +199,8 @@ _os_log_impl(void *dso, os_log_t log, os_log_type_t type, const char *format, ui
 	char *decodedBuffer = os_log_decode_buffer(format, buf, size);
 	if (type != OS_LOG_TYPE_DEBUG && os_log_stderr_enabled())
 		os_log_echo_to_stderr(log, decodedBuffer ? decodedBuffer : "(undecodable)");
+	errno = saved_errno; // for %m
+	_os_log_call_hook(log, type, format, buf, size);
 	asl_log(get_client(), message, level, "%s", decodedBuffer);
 	asl_release(message);
 	free(decodedBuffer);

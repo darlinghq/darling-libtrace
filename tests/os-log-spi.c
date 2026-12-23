@@ -110,7 +110,16 @@ int main(void)
 	check(os_log_set_hook(0, NULL) == NULL, "after clearing there is no hook");
 
 	check(os_log_copy_message_string(NULL) == NULL, "os_log_copy_message_string(NULL) returns NULL");
-	check(os_log_copy_message_string(&dso_marker) == NULL, "os_log_copy_message_string(non-NULL) returns NULL");
+
+	__block char *text = NULL;
+	check(os_log_set_hook(OS_LOG_TYPE_DEFAULT, ^(unsigned char type, void *message) {
+		if (type == OS_LOG_TYPE_ERROR) text = os_log_copy_message_string(message);
+	}) == NULL, "installing the message hook");
+	os_log_error(OS_LOG_DEFAULT, "value %d of %{public}s", 7, "test");
+	Block_release(os_log_set_hook(0, NULL));
+	check(text != NULL && strcmp(text, "value 7 of test") == 0, "the hook gets the message");
+	free(text);
+
 	check(os_log_compare_enablement(NULL, NULL) == 0, "os_log_compare_enablement(NULL, NULL) compares equal");
 	check(os_log_compare_enablement(&dso_marker, &other_marker) == 0, "os_log_compare_enablement(non-NULL) compares equal");
 
