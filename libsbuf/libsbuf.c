@@ -55,7 +55,7 @@ int	sbuf_setpos(struct sbuf *sb, int pos) {
 }
 
 int	sbuf_bcat(struct sbuf *sb, const void *ptr, size_t len) {
-	while ((sb->s_len + len) > sb->s_size) {
+	while ((sb->s_len + len) >= sb->s_size) {
 		sb->s_size *= 2;
 		sb->s_buf = realloc(sb->s_buf, sb->s_size);
 	}
@@ -66,7 +66,7 @@ int	sbuf_bcat(struct sbuf *sb, const void *ptr, size_t len) {
 }
 
 int sbuf_bcpy(struct sbuf *sb, const void *ptr, size_t len) {
-	while (len > sb->s_size) {
+	while (len >= sb->s_size) {
 		sb->s_size *= 2;
 		sb->s_buf = realloc(sb->s_buf, sb->s_size);
 	}

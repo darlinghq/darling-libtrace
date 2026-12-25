@@ -5,6 +5,7 @@
 #include <string.h>
 
 char *os_log_decode_buffer(const char *formatString, uint8_t *buffer, uint32_t bufferSize);
+const char *os_log_buffer_to_hex_string(const uint8_t *buffer, uint32_t buffer_size);
 
 struct stub { int kind; };
 enum { PLAIN = 1, DESCRIBED = 2, UNCONVERTIBLE = 3 };
@@ -236,6 +237,20 @@ int main(void)
 
 	begin(1); putPointer(2, "unused");
 	check("unterminated %{public non-empty buf", "hello %{public", "hello ", 0, 1);
+
+	// Power-of-two sbuf boundary sizes (512, 1024, 2048, 4096 bytes -> 1024, 2048, 4096, 8192 hex chars) must stay NUL-terminated.
+	uint32_t hex_sizes[] = { 0, 1, 512, 1024, 2048, 4096 };
+	static uint8_t hex_in[4096];
+	memset(hex_in, 0xA5, sizeof hex_in);
+	for (size_t i = 0; i < sizeof hex_sizes / sizeof hex_sizes[0]; i++) {
+		uint32_t sz = hex_sizes[i];
+		const char *hex = os_log_buffer_to_hex_string(sz ? hex_in : NULL, sz);
+		if (!hex || strlen(hex) != (size_t)sz * 2) {
+			fprintf(stderr, "FAIL hex size %u: len=%zu want=%zu\n", sz, hex ? strlen(hex) : 0, (size_t)sz * 2);
+			failures++;
+		}
+		free((void *)hex);
+	}
 
 	if (failures) {
 		return 1;

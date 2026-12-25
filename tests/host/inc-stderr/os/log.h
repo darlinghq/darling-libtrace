@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
+#include <os/trace.h>
 typedef struct os_log_s *os_log_t;
 typedef enum {
 	OS_LOG_TYPE_DEFAULT = 0x00,
