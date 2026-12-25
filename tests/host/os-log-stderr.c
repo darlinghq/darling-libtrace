@@ -74,7 +74,7 @@ static void *logger(void *arg)
 	return NULL;
 }
 
-enum { ONCE, RACE, TYPED, NAMELESS, DISABLED, FORMAT_CHARS, DEBUG_TYPE, DEFAULT_LOG, DEBUG_OFF, INFO_TYPE };
+enum { ONCE, RACE, TYPED, NAMELESS, DISABLED, FORMAT_CHARS, DEBUG_TYPE, DEFAULT_LOG, DEBUG_OFF, INFO_TYPE, TRACE_REL, TRACE_DBG, TRACE_FMT, TRACE_INFO, TRACE_ERR, TRACE_FLT };
 
 static void child(int what, const char *env, FILE *out, FILE *err)
 {
@@ -127,6 +127,27 @@ static void child(int what, const char *env, FILE *out, FILE *err)
 		_os_log_impl(NULL, &disabled, OS_LOG_TYPE_DEFAULT, "user=%{public}s", buf, size);
 		break;
 	}
+	case TRACE_REL:
+		_os_trace_with_buffer(NULL, "trace-msg", OS_TRACE_TYPE_RELEASE, NULL, 0, NULL);
+		break;
+	case TRACE_DBG:
+		setenv("OS_ACTIVITY_MODE", "debug", 1);
+		_os_trace_with_buffer(NULL, "trace-dbg", OS_TRACE_TYPE_DEBUG, NULL, 0, NULL);
+		break;
+	case TRACE_FMT: {
+		uint8_t raw[4] = {1, 2, 3, 4};
+		_os_trace_with_buffer(NULL, "fmt=%s%n%x %m", OS_TRACE_TYPE_RELEASE, raw, sizeof raw, NULL);
+		break;
+	}
+	case TRACE_INFO:
+		_os_trace_with_buffer(NULL, "trace-info", OS_TRACE_TYPE_INFO, NULL, 0, NULL);
+		break;
+	case TRACE_ERR:
+		_os_trace_with_buffer(NULL, "trace-err", OS_TRACE_TYPE_ERROR, NULL, 0, NULL);
+		break;
+	case TRACE_FLT:
+		_os_trace_with_buffer(NULL, "trace-flt", OS_TRACE_TYPE_FAULT, NULL, 0, NULL);
+		break;
 	}
 	fflush(stdout);
 	_exit(0);
@@ -209,6 +230,12 @@ int main(void)
 	run("default log has no brackets", DEFAULT_LOG, "YES", 1, "user=alice\n", ASL);
 	run("format characters in argument", FORMAT_CHARS, "YES", 1, "[ui] user=%s%n%x\n", "asl:6:user=%s%n%x\n");
 	run("disabled log", DISABLED, "YES", 0, "", "");
+	run("trace release echoed", TRACE_REL, "YES", 1, "trace-msg\n", "asl:6:trace-msg\n");
+	run("trace debug not echoed", TRACE_DBG, "YES", 0, "", "asl:7:trace-dbg\n");
+	run("trace format chars literal", TRACE_FMT, "YES", 1, "fmt=%s%n%x %m\n", "asl:6:fmt=%s%n%x %m\n");
+	run("trace info echoed", TRACE_INFO, "YES", 1, "trace-info\n", "asl:6:trace-info\n");
+	run("trace error echoed", TRACE_ERR, "YES", 1, "trace-err\n", "asl:3:trace-err\n");
+	run("trace fault echoed", TRACE_FLT, "YES", 1, "trace-flt\n", "asl:1:trace-flt\n");
 	run("threads set", RACE, "YES", 8, TAIL, ASL ASL ASL ASL ASL ASL ASL ASL);
 	run("threads unset", RACE, NULL, 0, "", ASL ASL ASL ASL ASL ASL ASL ASL);
 	if (failures)

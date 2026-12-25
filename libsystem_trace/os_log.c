@@ -111,15 +111,19 @@ static bool os_log_stderr_enabled(void) {
 // with OS_ACTIVITY_MODE=info. (OS_ACTIVITY_MODE=disable made every type 0 on both; that is not reproduced.) The
 // environment is read once, on first use. A hook for debug messages (os_log_set_hook) switches them on too: WebKit and
 // vrevm of security-pcc install one to get them. Test: tests/host/os-log-levels.c.
-static bool type_enabled(os_log_type_t type) {
+static bool debug_env_enabled(void) {
 	static bool debug_enabled;
 	static dispatch_once_t token;
-	if (type != OS_LOG_TYPE_DEBUG) return true;
 	dispatch_once(&token, ^{
 		const char *mode = getenv("OS_ACTIVITY_MODE");
 		debug_enabled = mode != NULL && strcmp(mode, "debug") == 0;
 	});
-	return debug_enabled || _os_log_hook_wants(type);
+	return debug_enabled;
+}
+
+static bool type_enabled(os_log_type_t type) {
+	if (type != OS_LOG_TYPE_DEBUG) return true;
+	return debug_env_enabled() || _os_log_hook_wants(type);
 }
 
 bool os_log_type_enabled(os_log_t log, os_log_type_t type) {
@@ -238,4 +242,74 @@ bool os_log_is_enabled(os_log_t log) {
 
 bool os_log_is_debug_enabled(os_log_t log) {
 	return os_log_type_enabled(log, OS_LOG_TYPE_DEBUG);
+}
+
+// Cap hex formatting for legacy os_trace scalar buffers so large payloads cannot stall logging.
+#define OS_TRACE_MAX_HEX_BYTES 4096u
+
+static os_log_type_t os_trace_type_to_log_type(uint8_t type) {
+	if (type & 0x80u) return OS_LOG_TYPE_FAULT;
+	if (type & 0x40u) return OS_LOG_TYPE_ERROR;
+	if (type & OS_TRACE_TYPE_DEBUG) return OS_LOG_TYPE_DEBUG;
+	if (type & OS_TRACE_TYPE_INFO) return OS_LOG_TYPE_INFO;
+	return OS_LOG_TYPE_DEFAULT;
+}
+
+static int log_type_to_asl_level(os_log_type_t type) {
+	switch (type) {
+		case OS_LOG_TYPE_DEBUG:
+			return ASL_LEVEL_DEBUG;
+		case OS_LOG_TYPE_INFO:
+		case OS_LOG_TYPE_DEFAULT:
+			return ASL_LEVEL_INFO;
+		case OS_LOG_TYPE_ERROR:
+			return ASL_LEVEL_ERR;
+		case OS_LOG_TYPE_FAULT:
+			return ASL_LEVEL_ALERT;
+		default:
+			libtrace_assert(false, "Invalid os_log_type_t");
+			return ASL_LEVEL_INFO;
+	}
+}
+
+void
+_os_trace_with_buffer(void *dso, const char *message, uint8_t type, const void *buffer, size_t buffer_size, os_trace_payload_t payload) {
+	int saved_errno = errno;
+	(void)dso;
+	(void)payload;
+	if (message == NULL) {
+		errno = saved_errno;
+		return;
+	}
+	os_log_type_t log_type = os_trace_type_to_log_type(type);
+	// Check the environment directly rather than type_enabled() so an os_log hook does not leak legacy debug traces to ASL.
+	if (log_type == OS_LOG_TYPE_DEBUG && !debug_env_enabled()) {
+		errno = saved_errno;
+		return;
+	}
+
+	aslmsg asl_msg = asl_new(ASL_TYPE_MSG);
+	const char *buffer_hex = NULL;
+	if (asl_msg != NULL) {
+		asl_set(asl_msg, "os_log(3)", "TRUE");
+		asl_set(asl_msg, "Subsystem", "(default)");
+		asl_set(asl_msg, "Category", "(default)");
+
+		uint32_t hex_len = (buffer == NULL || buffer_size == 0) ? 0
+			: (buffer_size > OS_TRACE_MAX_HEX_BYTES ? OS_TRACE_MAX_HEX_BYTES : (uint32_t)buffer_size);
+		buffer_hex = os_log_buffer_to_hex_string((const uint8_t *)buffer, hex_len);
+		if (buffer_hex != NULL)
+			asl_set(asl_msg, "HexBuffer", buffer_hex);
+	}
+
+	// Do not pass buffer to os_log_decode_buffer(): legacy os_trace packs raw scalar bytes without os_log item tags.
+	if (log_type != OS_LOG_TYPE_DEBUG && os_log_stderr_enabled())
+		os_log_echo_to_stderr((os_log_t)&_os_log_default, message);
+
+	if (asl_msg != NULL) {
+		asl_log(get_client(), asl_msg, log_type_to_asl_level(log_type), "%s", message);
+		asl_release(asl_msg);
+	}
+	free((void *)buffer_hex);
+	errno = saved_errno;
 }
