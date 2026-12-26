@@ -252,6 +252,19 @@ int main(void)
 		free((void *)hex);
 	}
 
+	uint8_t every_byte[256];
+	char want_hex[513];
+	for (int i = 0; i < 256; i++) {
+		every_byte[i] = (uint8_t)i;
+		snprintf(want_hex + 2 * i, 3, "%02X", i);
+	}
+	const char *every_hex = os_log_buffer_to_hex_string(every_byte, sizeof every_byte);
+	if (!every_hex || strcmp(every_hex, want_hex)) {
+		fprintf(stderr, "FAIL hex text: %s\n", every_hex ? every_hex : "(null)");
+		failures++;
+	}
+	free((void *)every_hex);
+
 	if (failures) {
 		return 1;
 	}
