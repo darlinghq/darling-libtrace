@@ -583,13 +583,15 @@ char *os_log_decode_buffer(const char *formatString, uint8_t *buffer, uint32_t b
 
 __XNU_PRIVATE_EXTERN
 const char *os_log_buffer_to_hex_string(const uint8_t *buffer, uint32_t buffer_size) {
-	struct sbuf *sbuf = sbuf_new_auto();
-	while (buffer_size-- != 0) {
-		sbuf_printf(sbuf, "%02X", buffer[0]);
-		buffer++;
-	}
+	static const char digits[] = "0123456789ABCDEF";
+	char *retval = malloc((size_t)buffer_size * 2 + 1);
+	if (retval == NULL) return NULL;
 
-	const char *retval = strdup(sbuf_data(sbuf));
-	sbuf_delete(sbuf);
+	char *out = retval;
+	for (uint32_t i = 0; i < buffer_size; i++) {
+		*out++ = digits[buffer[i] >> 4];
+		*out++ = digits[buffer[i] & 0xf];
+	}
+	*out = '\0';
 	return retval;
 }
