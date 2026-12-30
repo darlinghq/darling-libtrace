@@ -35,15 +35,48 @@ const struct os_activity_s _os_activity_none = {
 	.os_obj_xref_cnt = _OS_OBJECT_GLOBAL_REFCNT,
 };
 
+#if OS_OBJECT_HAVE_OBJC1
+static struct os_activity_s _darling_activity_started = {
+	.os_obj_isa = NULL,
+	.os_obj_ref_cnt = _OS_OBJECT_GLOBAL_REFCNT,
+	.os_obj_xref_cnt = _OS_OBJECT_GLOBAL_REFCNT,
+};
+#else
+static const struct os_activity_s _darling_activity_started = {
+	.os_obj_isa = &OS_OBJECT_CLASS_SYMBOL(os_activity),
+	.os_obj_ref_cnt = _OS_OBJECT_GLOBAL_REFCNT,
+	.os_obj_xref_cnt = _OS_OBJECT_GLOBAL_REFCNT,
+};
+#endif
+
 OS_OBJECT_NONLAZY_CLASS
 @implementation OS_OBJECT_CLASS(os_activity)
+#if OS_OBJECT_HAVE_OBJC1
++ (void)load {
+	_darling_activity_started.os_obj_isa = (const struct os_activity_vtable_s *)[self class];
+}
+#else
 OS_OBJECT_NONLAZY_CLASS_LOAD
+#endif
 
 @end
 
 os_activity_t _os_activity_create(void* dso, const char* description, os_activity_t activity, os_activity_flag_t flags) {
 	return (os_activity_t)_os_object_alloc_realized(OS_ACTIVITY_CLASS, sizeof(struct os_activity_s));
 };
+
+// Return an immortal global activity so ARC/MRC/C retain/release and
+// os_activity_end are safe without leaking or double-freeing.
+os_activity_t _os_activity_start(void *dso, const char *description, os_activity_flag_t flags) {
+	(void)dso;
+	(void)description;
+	(void)flags;
+	return (os_activity_t)&_darling_activity_started;
+}
+
+void os_activity_end(os_activity_t activity) {
+	(void)activity;
+}
 
 void _os_activity_initiate(void *dso, const char *description, os_activity_flag_t flags, os_block_t activity_block OS_NOESCAPE) {
 	// TODO: make this actually work like Apple's _os_activity_initiate
