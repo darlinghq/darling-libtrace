@@ -51,11 +51,6 @@ _os_activity_set_breadcrumb(void) {
 }
 
 void
-_os_activity_start(void) {
-	_libtrace_assert_fail("_os_activity_start: Function unimplemented");
-}
-
-void
 _os_activity_stream_entry_encode(void) {
 	_libtrace_assert_fail("_os_activity_stream_entry_encode: Function unimplemented");
 }
@@ -260,11 +255,6 @@ os_activity_apply_f(void) {
 void
 os_activity_diagnostic_for_pid(void) {
 	_libtrace_assert_fail("os_activity_diagnostic_for_pid: Function unimplemented");
-}
-
-void
-os_activity_end(void) {
-	_libtrace_assert_fail("os_activity_end: Function unimplemented");
 }
 
 void
